@@ -12,11 +12,14 @@ readme = "README.md"
 cli = "packwrite.kujo"
 
 [kujo]
-minimum_version = "1.2.2"
+minimum_version = "1.4.0"
 entry = "packwrite.kujo"
 sources = ["."]
 includes = ["README.md", "LICENSE", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "VERSION", "kujo.toml", "bin", "docs", "tests"]
 excludes = [".git", ".packwrite", ".kennel_tmp", "kennel_packages", "node_modules", "target", "dist", "build", "output", "__pycache__", ".runtime", ".loop-engineering"]
+
+[bin]
+packwrite = "bin/packwrite"
 
 [dependencies]
 
