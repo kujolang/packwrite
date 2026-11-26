@@ -27,7 +27,7 @@ the model only fills in *content*.
 | `src/config.kujo` | Layered config resolution and TOML loading. | `config_load`, `config_resolve`, `config_defaults` |
 | `src/prompt.kujo` | Mega-prompt discovery and reading. | `prompt_resolve`, `prompt_read` |
 | `src/repo_context.kujo` | Lightweight, redacted repo summary (include/exclude, secret skip). | `context_collect`, `context_render` |
-| `src/ai.kujo` | The model boundary: adapter over `ai_chat`, endpoint/key resolution, distillation-prompt builder. | `ai_generate`, `ai_distillation_prompt`, `resolve_endpoint` |
+| `src/ai.kujo` | The model boundary: bounded chat-completions HTTP adapter, endpoint/key resolution, distillation-prompt builder. | `ai_generate`, `ai_distillation_prompt`, `resolve_endpoint` |
 | `src/pack.kujo` | Manifest/resource limits, config/path/symlink safety, overwrite/prune, staged write/dry-run. | `pack_parse`, `pack_apply`, `pack_guard_overwrite`, `pack_validate_config`, `safe_target` |
 | `src/validate.kujo` | Deterministic pack validation and read-only summaries (no AI). | `validate_run`, `summary_run`, `required_files` |
 | `src/util.kujo` | Predicates, char-safe string helpers, safe fs read/write. | `truthy`, `str_find`, `write_file_atomic`, … |
@@ -80,10 +80,7 @@ command.print_summary ──────► summary + next command, exit code
 ai_generate(prompt, cfg, opts) -> { "ok": bool, "text": str, ... }
 ```
 
-- In production, `ai_generate` calls the in-house `ai_chat` builtin, matching on its
-  `Result` (`Ok({message,...})` / `Err(string)`), and resolves the endpoint from a
-  provider preset or explicit `--endpoint`. The adapter speaks the OpenAI-compatible
-  chat protocol only.
+- In production, `ai_generate` sends one bounded HTTP request to the selected endpoint and maps the returned chat completion into a PackWrite envelope.
 - In tests, callers pass `opts["fake"]` (or set `PACKWRITE_FAKE_RESPONSE[_FILE]`), and
   `ai_generate` returns that string verbatim — no network, no key.
 

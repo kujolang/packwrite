@@ -11,7 +11,8 @@ PackWrite is designed to minimize what leaves your machine.
 - **API keys are read from the environment only.** They are never accepted via CLI
   flags, never read from `packwrite.toml`, and never written to disk or logs.
   Resolution order: `PACKWRITE_API_KEY`, then a provider-specific variable
-  (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
+  (`DEEPSEEK_API_KEY` or `OPENAI_API_KEY` on that provider’s official HTTPS origin).
+- **Model endpoints are scoped.** Remote requests use HTTPS with redirects disabled. An implicit project config may use the provider preset or anonymous loopback HTTP. Select custom remote gateways with `--endpoint`, an explicit `--config`, or your global configuration. The adapter respects `KUJO_AI_ALLOWED_ENDPOINTS`.
 - **The repository is never uploaded.** PackWrite sends the model a *lightweight*
   context summary: the root directory name, a one-line README excerpt, the names of
   manifest/config files present, and a one-level-deep listing of included directories.
@@ -36,8 +37,8 @@ PackWrite is designed to minimize what leaves your machine.
   ambiguous path segments, control characters, generated secret-looking paths, and
   paths escaping the configured output dir (`agent/` by default) are rejected. The
   configured output directory must be a non-empty relative project path whose existing
-  components are not symlinks.
-- **Model output is bounded.** Responses are capped at 16 MiB, manifests at 512 files,
+  components are not symlinks. Each output has an exclusive lock during publication. PackWrite removes only the staging or backup directory reserved by the current invocation.
+- **Model output is bounded.** HTTP response bodies are capped at 8 MiB, manifests at 512 files,
   individual files at 2 MiB, total generated content at 16 MiB, and paths at 4096
   bytes. These ceilings limit memory, CPU, and filesystem amplification by an
   untrusted endpoint.

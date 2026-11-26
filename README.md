@@ -68,6 +68,8 @@ Current hardening includes:
 PackWrite is written in the [Kujo language](#about-kujo) and run by the Kujo
 interpreter. Install Kujo so the `kujo` command is available on your `PATH`:
 
+The current source launcher requires Kujo 1.4.0 or later. The example installs the published release.
+
 ```bash
 # get the released source
 git clone --branch v1.1.1 --depth 1 https://github.com/kujolang/packwrite.git
@@ -211,7 +213,7 @@ See also [`packwrite.example.toml`](packwrite.example.toml).
 ## Model / provider selection
 
 Choose a provider and model with flags or config. PackWrite calls the Kujo
-`ai_chat` builtin through an adapter.
+a bounded OpenAI-compatible HTTP adapter.
 
 **The adapter speaks only the OpenAI-compatible chat-completions protocol** (it posts
 `{model, messages}`, authenticates with `Authorization: Bearer`, and reads
@@ -237,7 +239,7 @@ Set `--model` or `[model].model` to a model your endpoint supports. The default 
 
 **API keys come from the environment only** — never from flags or committed config.
 PackWrite checks `PACKWRITE_API_KEY` first, then a provider-specific variable
-(`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
+(`DEEPSEEK_API_KEY` or `OPENAI_API_KEY` on that provider’s official origin).
 
 ## Model response format
 

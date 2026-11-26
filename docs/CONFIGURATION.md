@@ -50,7 +50,7 @@ features and currently do nothing).
 | `model` | string | `"deepseek-v4-pro"` | `--model` | active | Model identifier sent to the endpoint. |
 | `temperature` | number | `0.1` | `--temperature` | active | Sampling temperature. Configured values must be finite. A `--temperature` flag value must be a number in `0.0`–`2.0`; an invalid/out-of-range value fails with a clear error. |
 | `timeout` | number | `120` | `--timeout` | active | Request timeout in seconds; configured values must be finite. A `--timeout` flag value must be a positive number; an invalid/non-positive value fails with a clear error. |
-| `endpoint` | string | `""` | `--endpoint` | active | Explicit OpenAI-compatible chat-completions URL; overrides the provider preset. Must use `http://` or `https://`, contain no line controls, and contain no embedded credentials. |
+| `endpoint` | string | `""` | `--endpoint` | active | Explicit OpenAI-compatible chat-completions URL; overrides the provider preset. Uses HTTPS or anonymous loopback HTTP. Select a custom remote endpoint via `--endpoint`, an explicit `--config`, or global configuration. |
 
 ### `[repo_context]`
 
@@ -116,7 +116,7 @@ array keys.
 | --- | --- |
 | `KUJO` | Path to the Kujo interpreter (used by `bin/packwrite`). |
 | `PACKWRITE_API_KEY` | Preferred API key; checked first for every provider. |
-| `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | Provider-specific fallback keys. |
+| `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | Provider-specific fallback keys for their official HTTPS origins. |
 | `PACKWRITE_FAKE_RESPONSE_FILE` | Test/offline seam: file whose contents are used as the model response. Takes precedence over the inline response; a missing/unreadable/non-file path fails without calling a provider. |
 | `PACKWRITE_FAKE_RESPONSE` | Test/offline seam: inline string used as the model response. |
 | `PACKWRITE_DEBUG` | If `1`/`true`/`yes`, enables `init` debug diagnostics without `--debug`. |

@@ -5,6 +5,13 @@ All notable changes to PackWrite are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Require Kujo 1.4.0 for isolated launcher imports and expose the launcher through Kennel.
+- Serialize pack publication, reserve private staging and backups, preserve unverified siblings, and handle Unicode output paths.
+- Scope model credentials and endpoint selection, disable redirects, and preserve the runtime endpoint allowlist in the bounded HTTP adapter.
+- Read README summaries through a bounded regular-file handle and reduce duplicate repository scans.
+
 ## [Unreleased]
 
 ## [1.1.1] - 2026-10-13
