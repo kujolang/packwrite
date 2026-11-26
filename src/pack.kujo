@@ -422,63 +422,71 @@ export func pack_apply(files, cfg, cwd, dry_run) {
     if truthy(location_ready["ok"]) == false {
         return location_ready
     }
-    cleanup_result := cleanup_stale_workdirs(out_root)
-    if truthy(cleanup_result["ok"]) == false {
-        return cleanup_result
-    }
-    cleaned := cleanup_result["count"]
-    stage_root := next_stage_root(out_root)
-    if stage_root == "" {
-        return err("Could not reserve a staging directory for " + cfg["output_dir"])
-    }
-    if prepare_directory(stage_root) == false {
-        remove_tree(stage_root)
-        return err("Could not create staging directory for " + cfg["output_dir"])
+    readable := spawn_process(["test", "-r", output_parent], {"timeout_ms": 5000, "max_output_bytes": 4096})
+    if truthy(readable.success) == false {
+        return err("Could not read output parent directory: " + output_parent)
     }
 
+    # Serialize mutations to the same output. mkdir performs the reservation
+    # atomically on both supported platforms, including when the path exists.
+    lock := join_path(output_parent, "." + base_of(out_root) + ".packwrite.lock")
+    reserved := spawn_process(["mkdir", "-m", "700", lock], {"timeout_ms": 5000, "max_output_bytes": 4096})
+    if truthy(reserved.success) == false {
+        return err("Pack output is locked or its lock could not be created: " + cfg["output_dir"])
+    }
+
+    mut result := null
+    try {
+        result = write_owned_pack(plans, paths, phases, target_set, cfg, cwd, out_root)
+    } except write_error {
+        result = err("Could not stage pack output at " + cfg["output_dir"])
+    }
+    spawn_process(["rmdir", lock], {"timeout_ms": 5000, "max_output_bytes": 4096})
+    return result
+}
+
+func write_owned_pack(plans, paths, phases, target_set, cfg, cwd, out_root) {
+    guard := pack_guard_overwrite(cfg, cwd)
+    if truthy(guard["ok"]) == false { return guard }
+    owned_stage := reserve_workdir(out_root, "stage")
+    if owned_stage == "" { return err("Could not reserve a staging directory for " + cfg["output_dir"]) }
+    mut result := null
+    try {
+        result = stage_pack(plans, paths, phases, target_set, cfg, cwd, out_root, owned_stage)
+    } except stage_error {
+        result = err("Could not stage pack output at " + cfg["output_dir"])
+    }
+    remove_tree(owned_stage)
+    return result
+}
+
+func stage_pack(plans, paths, phases, target_set, cfg, cwd, out_root, owned_stage) {
+    stage := join_path(owned_stage, "pack")
+    if prepare_directory(stage) == false { return err("Could not create staging directory for " + cfg["output_dir"]) }
     mut wi := 0
     wn := len(plans)
     while wi < wn {
         pl := plans[wi]
-        staged_target := join_path(stage_root, pl["rel"])
+        staged_target := join_path(stage, pl["rel"])
         parent := parent_of(staged_target)
         if parent != "" && prepare_directory(parent) == false {
-            remove_tree(stage_root)
             return err("Could not create directory for staged pack file: " + pl["rel"])
         }
         wrote := write_file_atomic(staged_target, pl["content"], true)
-        if wrote == false {
-            remove_tree(stage_root)
-            return err("Failed to write staged pack file: " + pl["rel"])
-        }
+        if wrote == false { return err("Failed to write staged pack file: " + pl["rel"]) }
         wi = wi + 1
     }
-
-    staged_validation := validate_run(stage_root, cfg)
+    staged_validation := validate_run(stage, cfg)
     if truthy(staged_validation["ok"]) == false {
-        remove_tree(stage_root)
         return err("Generated pack failed validation before write: " + summarize_errors(staged_validation["errors"]))
     }
-
-    # 3. Promote staged output into place.
     orphan_result := count_orphans(out_root, target_set)
-    if truthy(orphan_result["ok"]) == false {
-        remove_tree(stage_root)
-        return orphan_result
-    }
-    pruned := orphan_result["count"]
-    location_final := pack_validate_output_location(cfg, cwd)
-    if truthy(location_final["ok"]) == false {
-        remove_tree(stage_root)
-        return location_final
-    }
-    promoted := promote_stage(stage_root, out_root)
-    if truthy(promoted["ok"]) == false {
-        remove_tree(stage_root)
-        return promoted
-    }
-
-    return {"ok": true, "written": len(paths), "phases": phases, "paths": paths, "pruned": pruned, "cleaned": cleaned}
+    if truthy(orphan_result["ok"]) == false { return orphan_result }
+    location := pack_guard_overwrite(cfg, cwd)
+    if truthy(location["ok"]) == false { return location }
+    promoted := promote_stage(stage, out_root)
+    if truthy(promoted["ok"]) == false { return promoted }
+    return {"ok": true, "written": len(paths), "phases": phases, "paths": paths, "pruned": orphan_result["count"], "cleaned": 0}
 }
 
 # Convert directory creation failures into the pack writer's error contract.
@@ -516,111 +524,48 @@ func count_orphans(out_root, target_set) {
 }
 
 func relative_output_path(path, out_dir) {
-    prefix := out_dir + "/"
-    if starts_with(path, prefix) {
-        return substring(path, len(prefix), len(path))
+    if starts_with(path, out_dir + "/") {
+        parts := split(path, "/")
+        return join(slice(parts, len(split(out_dir, "/")), len(parts)), "/")
     }
     return path
 }
 
-# Remove only PackWrite-owned sibling work directories that have been untouched
-# for at least 24 hours. Stale stages are always disposable. Backups are removed
-# only when the final output directory exists, preserving the sole recovery copy
-# after a promotion crash. Symlinks and non-directories are never followed.
-func cleanup_stale_workdirs(out_root) {
+# Reserve a private directory and clean up only the returned root.
+func reserve_workdir(out_root, kind) {
     parent := parent_of(out_root)
     name := base_of(out_root)
-    if path_is_dir(parent) == false {
-        return {"ok": true, "count": 0}
+    prefix := join_path(parent, "." + name + ".packwrite-" + kind + "-")
+    reserved := spawn_process(["mktemp", "-d", prefix + "XXXXXXXXXX"], {"timeout_ms": 5000, "max_output_bytes": 8192})
+    if truthy(reserved.success) == false { return "" }
+    result := trim(reserved.stdout)
+    if starts_with(result,prefix) == false || path_is_dir(result) == false || path_is_symlink(result) {
+        return ""
     }
-    stage_prefix := "." + name + ".packwrite-stage-"
-    backup_prefix := "." + name + ".packwrite-backup-"
-    mut names := []
-    try {
-        names = list_dir(parent)
-    } except cleanup_error {
-        return err("Could not read output parent directory: " + parent)
-    }
-    now_seconds := current_timestamp() / 1000
-    mut removed := 0
-    mut cw_i := 0
-    cw_n := len(names)
-    while cw_i < cw_n {
-        nm := names[cw_i]
-        candidate := join_path(parent, nm)
-        is_stage := starts_with(nm, stage_prefix)
-        is_backup := starts_with(nm, backup_prefix)
-        can_remove := is_stage || (is_backup && path_is_dir(out_root))
-        if can_remove && path_is_dir(candidate) && path_is_symlink(candidate) == false {
-            metadata := io_file_metadata(candidate)
-            if type(metadata) == "dict" && has_key(metadata, "modified") == 1 {
-                age := now_seconds - metadata["modified"]
-                if age >= 86400 {
-                    remove_tree(candidate)
-                    if path_exists(candidate) == false {
-                        removed = removed + 1
-                    }
-                }
-            }
-        }
-        cw_i = cw_i + 1
-    }
-    return {"ok": true, "count": removed}
+    return result
 }
 
-func next_stage_root(out_root) {
-    parent := parent_of(out_root)
-    name := base_of(out_root)
-    mut idx := 0
-    while idx < 1000 {
-        cand := join_path(parent, "." + name + ".packwrite-stage-" + "${idx}")
-        if path_exists(cand) == false && is_symlink_path(cand) == false {
-            return cand
-        }
-        idx = idx + 1
+func promote_stage(stage, out_root) {
+    if path_is_dir(out_root) == false { return move_path(stage, out_root) }
+    owned_backup := reserve_workdir(out_root, "backup")
+    if owned_backup == "" { return err("Could not reserve a backup directory for " + out_root) }
+    backup := join_path(owned_backup, "pack")
+    moved_old := move_path(out_root, backup)
+    if truthy(moved_old["ok"]) == false {
+        remove_tree(owned_backup)
+        return moved_old
     }
-    return ""
-}
-
-func next_backup_root(out_root) {
-    parent := parent_of(out_root)
-    name := base_of(out_root)
-    mut idx := 0
-    while idx < 1000 {
-        cand := join_path(parent, "." + name + ".packwrite-backup-" + "${idx}")
-        if path_exists(cand) == false && is_symlink_path(cand) == false {
-            return cand
+    moved_new := move_path(stage, out_root)
+    if truthy(moved_new["ok"]) == false {
+        rollback := move_path(backup, out_root)
+        if truthy(rollback["ok"]) == false {
+            return err("Failed to promote staged pack and rollback failed. Manual cleanup required in " + backup)
         }
-        idx = idx + 1
+        remove_tree(owned_backup)
+        return moved_new
     }
-    return ""
-}
-
-func promote_stage(stage_root, out_root) {
-    if path_is_dir(out_root) {
-        backup := next_backup_root(out_root)
-        if backup == "" {
-            return err("Could not reserve a backup directory for " + out_root)
-        }
-        moved_old := move_path(out_root, backup)
-        if truthy(moved_old["ok"]) == false {
-            return moved_old
-        }
-
-        moved_new := move_path(stage_root, out_root)
-        if truthy(moved_new["ok"]) == false {
-            rollback := move_path(backup, out_root)
-            if truthy(rollback["ok"]) == false {
-                return err("Failed to promote staged pack and rollback failed. Manual cleanup required in " + backup)
-            }
-            return moved_new
-        }
-
-        remove_tree(backup)
-        return {"ok": true}
-    }
-
-    return move_path(stage_root, out_root)
+    remove_tree(owned_backup)
+    return {"ok": true}
 }
 
 func move_path(src, dst) {
