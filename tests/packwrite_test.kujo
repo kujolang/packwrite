@@ -16,7 +16,7 @@ from src.errors import is_ok, err_msg
 from src.config import config_defaults, config_load, config_read_toml, config_resolve, config_validate
 from src.prompt import prompt_resolve, prompt_read, absolutize
 from src.repo_context import context_collect, context_render, is_excluded, looks_secret, included
-from src.ai import ai_generate, ai_distillation_prompt, resolve_endpoint, resolve_api_key, ai_build_options, validate_endpoint
+from src.ai import ai_generate, ai_distillation_prompt, resolve_endpoint, resolve_api_key, ai_build_options, validate_endpoint, check_model_endpoint, anonymous_loopback
 from src.pack import pack_parse, pack_parse_with_meta, pack_validate_manifest, pack_apply, safe_target, pack_guard_overwrite, pack_validate_config, pack_validate_output_location, pack_limits, extract_json
 from src.validate import validate_run, extract_phase_refs, required_files, summary_run, phase_file_count, missing_required_files
 
@@ -225,6 +225,7 @@ func test_directory_creation_failure() {
     valid := pack_parse(make_manifest())["files"]
     check(is_ok(pack_apply(valid, cfg, root, false)), "directory failure fixture creates a valid pack")
     original := read_file(join_path(root, "agent/MASTER.md"))
+    cfg["output_overwrite"] := true
     impossible := push(valid, {"path": "agent/" + repeat("x", 256) + "/note.md", "content": "notes"})
     dcf_result := pack_apply(impossible, cfg, root, false)
     check(is_ok(dcf_result) == false && has_substr(err_msg(dcf_result), "Could not create directory for staged pack file:"), "directory creation failure returns an actionable envelope")
@@ -308,6 +309,14 @@ func test_ai_adapter() {
     check(has_substr(dp, "untrusted project data"), "distillation prompt resists instructions embedded in project data")
     check(is_ok(validate_endpoint("ftp://example.test/v1")) == false, "non-http endpoint rejected")
     check(is_ok(validate_endpoint("https://user:pass@example.test/v1")) == false, "endpoint credentials rejected")
+    check(is_ok(validate_endpoint("http://remote.example/v1")) == false, "remote HTTP endpoint rejected")
+    check(is_ok(validate_endpoint("https://api.openai.com:65536/v1")) == false, "invalid HTTPS port rejected")
+    check(is_ok(validate_endpoint("https://api.openai.com/v1/../v1/chat")) == false, "dot segment rejected")
+    check(anonymous_loopback("http://127.0.0.1:11434/v1/chat/completions"), "loopback HTTP stays available anonymously")
+    scoped := config_defaults()
+    scoped["model_endpoint"] := "https://gateway.example/v1/chat/completions"
+    check(is_ok(check_model_endpoint(scoped,"project")) == false, "implicit project config cannot select a custom remote model endpoint")
+    check(is_ok(check_model_endpoint(scoped,"explicit")), "explicit HTTPS gateway remains supported")
 }
 
 func test_pack_parse() {
@@ -611,6 +620,7 @@ func test_nested_output_write() {
     check(file_exists(join_path(root, "build/agent/MASTER.md")), "nested output contains MASTER.md")
 
     write_file(join_path(root, "build/agent/STALE.md"), "stale\n")
+    cfg["output_overwrite"] := true
     applied2 := pack_apply(files, cfg, root, false)
     check(is_ok(applied2), "nested output clean overwrite succeeds")
     check(applied2["pruned"] == 1, "nested output reports one pruned orphan")
@@ -724,14 +734,17 @@ func test_overwrite_prunes() {
     write_file(join_path(stale_backup, "old.md"), "stale\n")
     spawn_process(["touch", "-t", "202001010000", stale_stage, stale_backup])
 
+    refused := pack_apply(parsed["files"], cfg, ow, false)
+    check(is_ok(refused) == false && file_exists(join_path(ow, "agent/STALE_ROOT.md")), "existing pack requires explicit overwrite under lock")
+    cfg["output_overwrite"] := true
     a2 := pack_apply(parsed["files"], cfg, ow, false)
     check(is_ok(a2), "second pack_apply ok")
     check(a2["pruned"] == 2, "two orphan files pruned")
     check(file_exists(join_path(ow, "agent/phases/99-orphan.md")) == false, "orphan phase removed")
     check(file_exists(join_path(ow, "agent/STALE_ROOT.md")) == false, "orphan root file removed")
     check(file_exists(join_path(ow, "agent/MASTER.md")), "legit file still present after prune")
-    check(a2["cleaned"] == 2, "stale stage and redundant backup work dirs cleaned")
-    check(path_exists(stale_stage) == false && path_exists(stale_backup) == false, "stale work dirs removed")
+    check(a2["cleaned"] == 0, "unverified work directories excluded from cleanup")
+    check(path_exists(stale_stage) && path_exists(stale_backup), "unverified sibling directories preserved")
 
     # Dry run never prunes or writes.
     write_file(join_path(ow, "agent/STALE_AGAIN.md"), "stale\n")

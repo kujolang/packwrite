@@ -1,13 +1,8 @@
 # PackWrite :: ai
 #
-# The model/provider boundary. Everything else depends only on `ai_generate(...)`,
-# never on the raw `ai_chat` builtin — that is what keeps PackWrite provider-
-# swappable and testable. Tests inject a fake response (opts["fake"]) so no real
-# network call happens.
-#
-# The in-house AI SDK is Kujo's `ai_chat(prompt_or_messages, options)` builtin,
-# which returns a Result: Ok({status,model,message,text,json,headers}) or
-# Err(string). Options carry {endpoint, model, temperature, timeout, api_key}.
+# The model/provider boundary. Tests can inject a fake response. Live
+# requests use one bounded OpenAI-compatible chat submission to the selected
+# endpoint, with redirects disabled.
 
 from src.util import is_text, list_includes, truthy, has_line_control
 from src.errors import err, msg_provider_unavailable
@@ -48,41 +43,87 @@ export func resolve_endpoint(cfg) {
     return ""
 }
 
-# The adapter is HTTP-only. Reject malformed/control-bearing endpoints before the
-# network boundary so they cannot become confusing SDK errors or injected output.
+# Parse the request URL once for origin, port and component-prefix policy.
+func endpoint_parts(endpoint) {
+    if is_text(endpoint) == false || regex_match(endpoint,"[\\x00-\\x20\\x7f@#\\\\]") { return null }
+    if !regex_match(lower(endpoint),"^https?://(?:[a-z0-9][a-z0-9.-]*|\\[[0-9a-f:.]+\\])(?::[0-9]{1,5})?(?:/[a-z0-9._~/-]*)?(?:\\?[^#]*)?$") { return null }
+    url_parts := split(split(endpoint,"?")[0],"/")
+    scheme := lower(url_parts[0])
+    authority := lower(url_parts[2])
+    host := regex_replace(authority,":[0-9]{1,5}$","")
+    port := 443
+    if scheme == "http:" { port = 80 }
+    suffix := regex_find_all(authority,":[0-9]{1,5}$")
+    if len(suffix) > 0 { port = to_int(substring(suffix[0],1,len(suffix[0]))) }
+    if port <= 0 || port > 65535 { return null }
+    path := "/" + join(slice(url_parts,3,len(url_parts)),"/")
+    for segment in split(path,"/") {
+        if segment == "." || segment == ".." { return null }
+    }
+    return {"host":host,"scheme":scheme,"port":port,"path":path}
+}
+
+func local_endpoint(parts) {
+    return parts != null && (parts["host"] == "localhost" || parts["host"] == "127.0.0.1" || parts["host"] == "[::1]")
+}
+
+export func anonymous_loopback(endpoint) {
+    parts := endpoint_parts(endpoint)
+    return local_endpoint(parts) && parts["scheme"] == "http:"
+}
+
 export func validate_endpoint(endpoint) {
-    if is_text(endpoint) == false {
-        return err("No OpenAI-compatible endpoint is configured.")
-    }
-    if has_line_control(endpoint) {
-        return err("The configured endpoint contains unsupported control characters.")
-    }
-    if starts_with(endpoint, "https://") == false && starts_with(endpoint, "http://") == false {
-        return err("The configured endpoint must use http:// or https://.")
-    }
-    if contains(endpoint, "@") == 1 {
-        return err("The configured endpoint must not contain embedded credentials.")
+    if is_text(endpoint) == false { return err("No OpenAI-compatible endpoint is configured.") }
+    parts := endpoint_parts(endpoint)
+    if parts == null { return err("The configured endpoint must be a valid HTTP URL without embedded credentials or unsafe characters.") }
+    if parts["scheme"] != "https:" && !local_endpoint(parts) {
+        return err("The configured endpoint must use HTTPS or loopback HTTP.")
     }
     return {"ok": true}
 }
 
-# Resolve the API key from the environment only (never config/flags). Tries a
-# generic var first, then a provider-specific one.
-export func resolve_api_key(cfg) {
-    generic := env_or("PACKWRITE_API_KEY", "")
-    if generic != "" {
-        return generic
+func allowed_endpoint(endpoint) {
+    allowlist := trim(env_or("KUJO_AI_ALLOWED_ENDPOINTS",""))
+    if allowlist == "" { return true }
+    request := endpoint_parts(endpoint)
+    for raw in split(allowlist,",") {
+        entry := trim(raw)
+        if entry == "" { continue }
+        allowed := endpoint_parts(entry)
+        if allowed == null { return false }
+        if request["scheme"] != allowed["scheme"] || request["host"] != allowed["host"] || request["port"] != allowed["port"] { continue }
+        prefix := regex_replace(allowed["path"],"/+$","")
+        if prefix == "" || request["path"] == prefix || starts_with(request["path"],prefix+"/") { return true }
     }
+    return false
+}
+
+export func check_model_endpoint(cfg,source) {
+    endpoint := resolve_endpoint(cfg)
+    checked := validate_endpoint(endpoint)
+    if !truthy(checked["ok"]) { return checked }
+    parts := endpoint_parts(endpoint)
+    presets := endpoint_presets()
     provider := cfg["model_provider"]
-    if provider == "deepseek" {
-        return env_or("DEEPSEEK_API_KEY", "")
+    if source == "project" && !anonymous_loopback(endpoint) &&
+        (has_key(presets,provider) == 0 || endpoint != presets[provider]) {
+        return err("Select a custom model endpoint with --endpoint, --config, or your global configuration.")
     }
-    if provider == "openai" {
-        return env_or("OPENAI_API_KEY", "")
-    }
-    if provider == "anthropic" {
-        return env_or("ANTHROPIC_API_KEY", "")
-    }
+    if !allowed_endpoint(endpoint) { return err("The configured model endpoint is outside KUJO_AI_ALLOWED_ENDPOINTS.") }
+    return {"ok":true}
+}
+
+# Generic PackWrite keys can be supplied to an explicitly selected HTTPS
+# endpoint. API keys belonging to named providers stay on their own origins.
+export func resolve_api_key(cfg) {
+    parts := endpoint_parts(resolve_endpoint(cfg))
+    if parts == null || parts["scheme"] != "https:" { return "" }
+    generic := env_or("PACKWRITE_API_KEY", "")
+    if generic != "" { return generic }
+    if parts["port"] != 443 { return "" }
+    provider := cfg["model_provider"]
+    if provider == "deepseek" && parts["host"] == "api.deepseek.com" { return env_or("DEEPSEEK_API_KEY", "") }
+    if provider == "openai" && parts["host"] == "api.openai.com" { return env_or("OPENAI_API_KEY", "") }
     return ""
 }
 
@@ -149,32 +190,53 @@ export func ai_generate(prompt, cfg, opts) {
     if is_text(endpoint) == false {
         return err(no_endpoint_message(cfg))
     }
-    ep_ok := validate_endpoint(endpoint)
-    if truthy(ep_ok["ok"]) == false {
-        return ep_ok
-    }
+    source := ""
+    if type(opts) == "dict" && has_key(opts,"endpoint_source") == 1 { source = opts["endpoint_source"] }
+    ep_ok := check_model_endpoint(cfg,source)
+    if !truthy(ep_ok["ok"]) { return ep_ok }
 
     options := ai_build_options(cfg)
-
-    mut envelope := err(msg_provider_unavailable(cfg["model_provider"], cfg["model_model"]))
-    mut threw := false
+    headers := {"Content-Type":"application/json","Accept":"application/json"}
+    if has_key(options,"api_key") == 1 {
+        key := options["api_key"]
+        if regex_match(key,"[\\x00-\\x20\\x7f]") { return err("Invalid model API key.") }
+        headers["Authorization"] := "Bearer " + key
+    }
+    payload := {"model":options["model"],"messages":[{"role":"user","content":prompt}],"temperature":options["temperature"]}
+    for field in ["response_format","thinking","max_tokens"] {
+        if has_key(options,field) == 1 { payload[field] := options[field] }
+    }
+    request := {"method":"POST","timeout":options["timeout"],"redirects":"none","max_response_bytes":8388608,"_headers":headers,"_body":to_json(payload)}
+    mut envelope := err(msg_provider_unavailable(cfg["model_provider"],cfg["model_model"]))
     try {
-        res := ai_chat(prompt, options)
+        res := http_request(endpoint,request)
         match res {
             case Ok(v): {
-                envelope = ok_from_response(v, cfg)
+                envelope = decode_model_response(v,cfg)
             }
             case Err(e): {
-                envelope = err(msg_provider_unavailable(cfg["model_provider"], cfg["model_model"]) + " The AI SDK request failed.")
+                envelope = err(msg_provider_unavailable(cfg["model_provider"],cfg["model_model"]) + " The AI SDK request failed.")
             }
         }
     } except ex {
-        threw = true
-    }
-    if threw {
-        return err(msg_provider_unavailable(cfg["model_provider"], cfg["model_model"]) + " The AI SDK call failed.")
+        return err(msg_provider_unavailable(cfg["model_provider"],cfg["model_model"]) + " The AI SDK call failed.")
     }
     return envelope
+}
+
+func decode_model_response(response,cfg) {
+    if type(response) != "dict" || has_key(response,"_status") == 0 || has_key(response,"_body") == 0 {
+        return err("The provider returned a malformed HTTP response.")
+    }
+    status := response["_status"]
+    if status < 200 || status > 299 { return err("The provider returned HTTP " + to_string(status) + " before generating a pack.") }
+    data := null
+    try { data := parse_json(response["_body"]) } except malformed { data := null }
+    if type(data) != "dict" || (has_key(data,"error") == 1 && data["error"] != null) { return err("The provider returned an error response before generating a pack.") }
+    if has_key(data,"choices") == 0 || type(data["choices"]) != "array" || len(data["choices"]) == 0 || type(data["choices"][0]) != "dict" {
+        return err("The AI SDK returned an empty response.")
+    }
+    return ok_from_response(data["choices"][0],cfg)
 }
 
 func ok_from_response(v, cfg) {

@@ -14,7 +14,7 @@ from src.errors import is_ok, err_msg
 from src.config import config_load, config_defaults
 from src.prompt import prompt_resolve, prompt_read
 from src.repo_context import context_collect, context_render
-from src.ai import ai_generate, ai_distillation_prompt, resolve_endpoint, resolve_api_key, validate_endpoint
+from src.ai import ai_generate, ai_distillation_prompt, resolve_endpoint, resolve_api_key, check_model_endpoint, anonymous_loopback
 from src.pack import pack_parse_with_meta, pack_validate_manifest, pack_guard_overwrite, pack_apply, pack_validate_config, pack_validate_output_location
 from src.validate import validate_run, summary_run
 
@@ -151,7 +151,10 @@ func cmd_init(tokens, inject) {
         print_error(err_msg(injected))
         return 1
     }
-    gen := ai_generate(dprompt, cfg, injected["options"])
+    options := injected["options"]
+    if type(options) != "dict" { options = {} }
+    options["endpoint_source"] := loaded["endpoint_source"]
+    gen := ai_generate(dprompt, cfg, options)
     if is_ok(gen) == false {
         print_error(err_msg(gen))
         return 1
@@ -508,14 +511,16 @@ func cmd_doctor(tokens) {
         estatus = "(none — set --endpoint or [model].endpoint)"
         blockers = push(blockers, "no endpoint resolved for provider '" + "${cfg["model_provider"]}" + "' (set --endpoint or [model].endpoint)")
     } else {
-        endpoint_ok := validate_endpoint(endpoint)
+        endpoint_ok := check_model_endpoint(cfg,loaded["endpoint_source"])
         if is_ok(endpoint_ok) == false {
             estatus = "(invalid — " + err_msg(endpoint_ok) + ")"
             blockers = push(blockers, err_msg(endpoint_ok))
         }
     }
     mut keystatus := "missing (set PACKWRITE_API_KEY or a provider key)"
-    if resolve_api_key(cfg) != "" {
+    if anonymous_loopback(endpoint) {
+        keystatus = "anonymous loopback"
+    } else if resolve_api_key(cfg) != "" {
         keystatus = "present (from environment)"
     } else {
         blockers = push(blockers, "no API key in the environment (set PACKWRITE_API_KEY or a provider key)")

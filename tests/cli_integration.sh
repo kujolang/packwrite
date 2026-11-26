@@ -27,6 +27,43 @@ export PACKWRITE_FAKE_RESPONSE_FILE="$TMP/fake.json"
 cd "$TMP"
 printf '# Demo\n\nBuild a demo.\n' > MEGA_PROMPT.md
 
+# The installed CLI can run from a project that happens to contain src modules.
+mkdir -p "$TMP/unrelated/src"
+printf 'export independent_module := true\n' > "$TMP/unrelated/src/command.kujo"
+if (cd "$TMP/unrelated" && KUJO="$KUJO" KUJO_MODULE_PATH="$PWD" "$BIN" version) | grep -q '^packwrite '; then
+    ok
+else
+    bad "launcher failed to select the installed modules"
+fi
+
+# Concurrent generation with no overwrite permission publishes only once.
+mkdir "$TMP/concurrent"
+cp MEGA_PROMPT.md "$TMP/concurrent/"
+(
+    cd "$TMP/concurrent"
+    KUJO="$KUJO" "$BIN" init --quiet > "$TMP/concurrent-a.log" 2>&1 &
+    a_pid=$!
+    KUJO="$KUJO" "$BIN" init --quiet > "$TMP/concurrent-b.log" 2>&1 &
+    b_pid=$!
+    a_status=0
+    b_status=0
+    wait "$a_pid" || a_status=$?
+    wait "$b_pid" || b_status=$?
+    if [ "$((a_status + b_status))" -eq 1 ] && [ -f agent/MASTER.md ] && [ ! -e .agent.packwrite.lock ]; then
+        exit 0
+    fi
+    exit 1
+) && ok || bad "concurrent initialization failed to publish exactly one complete pack"
+
+# Multi-component output paths may contain Unicode.
+sed 's|agent/|équipe/agent/|g' "$TMP/fake.json" > "$TMP/unicode.json"
+if KUJO="$KUJO" PACKWRITE_FAKE_RESPONSE_FILE="$TMP/unicode.json" "$BIN" init --quiet --output "équipe/agent" &&
+    [ -f "$TMP/équipe/agent/MASTER.md" ]; then
+    ok
+else
+    bad "Unicode nested output could not be staged"
+fi
+
 # --- quiet mode suppresses successful init output without hiding failures ---
 quiet_out="$(KUJO="$KUJO" "$BIN" init MEGA_PROMPT.md --quiet 2>&1)"
 if [ -z "$quiet_out" ]; then ok; else bad "--quiet emitted successful init output"; fi

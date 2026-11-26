@@ -326,6 +326,7 @@ export func config_load(flags, cwd) {
 # exercise the global < project < flags layering without touching $HOME.
 export func config_resolve(flags, cwd, gpath) {
     mut cfg := config_defaults()
+    mut endpoint_source := "preset"
     mut sources := ["defaults"]
 
     if gpath != "" && file_exists(gpath) {
@@ -334,6 +335,7 @@ export func config_resolve(flags, cwd, gpath) {
             return gres
         }
         cfg = apply_toml(cfg, gres["value"])
+        if is_text(cfg["model_endpoint"]) { endpoint_source = "global" }
         sources = push(sources, "global:" + gpath)
     }
 
@@ -346,7 +348,12 @@ export func config_resolve(flags, cwd, gpath) {
         if truthy(pres["ok"]) == false {
             return pres
         }
+        prior_endpoint := cfg["model_endpoint"]
         cfg = apply_toml(cfg, pres["value"])
+        if cfg["model_endpoint"] != prior_endpoint {
+            endpoint_source = "project"
+            if has_key(flags,"config") == 1 && is_text(flags["config"]) { endpoint_source = "explicit" }
+        }
         sources = push(sources, "project:" + ppath)
     }
 
@@ -356,6 +363,7 @@ export func config_resolve(flags, cwd, gpath) {
     }
 
     cfg = apply_flags(cfg, flags)
+    if has_key(flags,"endpoint") == 1 && is_text(flags["endpoint"]) { endpoint_source = "explicit" }
     valid := config_validate(cfg)
     if truthy(valid["ok"]) == false {
         return valid
@@ -363,7 +371,7 @@ export func config_resolve(flags, cwd, gpath) {
     if len(keys(flags)) > 0 {
         sources = push(sources, "flags")
     }
-    return {"ok": true, "config": cfg, "sources": sources}
+    return {"ok": true, "config": cfg, "sources": sources, "endpoint_source": endpoint_source}
 }
 
 func project_config_path(flags, cwd) {
