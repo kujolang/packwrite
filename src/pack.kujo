@@ -7,7 +7,7 @@
 #
 # Manifest contract: { "files": [ { "path": "...", "content": "..." }, ... ] }
 
-from src.util import truthy, ensure_dir, parent_of, has_substr, str_find, str_rfind, lines_of, base_of, write_file_atomic, has_line_control
+from src.util import truthy, ensure_dir, parent_of, has_substr, str_find, lines_of, base_of, write_file_atomic, has_line_control
 from src.errors import err, msg_unparseable, msg_overwrite
 from src.repo_context import looks_secret
 from src.validate import validate_run, required_files, extract_phase_refs
@@ -35,21 +35,14 @@ export func extract_json(text) {
         return single
     }
 
-    single2 := extract_single_top_object(t)
-    if single2 != "" {
-        return single2
+    if unfenced != t {
+        single2 := extract_single_top_object(t)
+        if single2 != "" {
+            return single2
+        }
     }
 
     return unfenced
-}
-
-# Character length (substring is char-based; len is byte-based, so scan).
-func char_len(text) {
-    mut cl_i := 0
-    while substring(text, cl_i, cl_i + 1) != "" {
-        cl_i = cl_i + 1
-    }
-    return cl_i
 }
 
 # Parse and shape-check the manifest. Returns {"ok":true,"files":[...]} where each
@@ -669,15 +662,11 @@ func strip_fences(text) {
         return t
     }
 
-    inner := substring(t, nl + 1, char_len(t))
-    inner_trim := trim(inner)
-    if ends_with(inner_trim, "```") {
-        last := str_rfind(inner, "```")
-        if last >= 0 {
-            inner = substring(inner, 0, last)
-        }
+    inner := trim(substring(t, nl + 1, count_chars(t)))
+    if ends_with(inner, "```") {
+        return trim(substring(inner, 0, count_chars(inner) - 3))
     }
-    return trim(inner)
+    return inner
 }
 
 func extract_single_top_object(text) {
@@ -696,8 +685,9 @@ func extract_single_top_object(text) {
     mut depth := 0
     mut idx := start
     mut end := -1
-    while substring(t, idx, idx + 1) != "" {
-        ch := substring(t, idx, idx + 1)
+    text_length := count_chars(t)
+    while idx < text_length {
+        ch := char_at(t, idx)
         if in_string {
             if escaped {
                 escaped = false
@@ -729,7 +719,7 @@ func extract_single_top_object(text) {
     }
 
     prefix := trim(substring(t, 0, start))
-    suffix := trim(substring(t, end + 1, char_len(t)))
+    suffix := trim(substring(t, end + 1, text_length))
     if has_substr(prefix, "{") || has_substr(prefix, "}") || has_substr(suffix, "{") || has_substr(suffix, "}") {
         return ""
     }
@@ -860,7 +850,7 @@ func first_n_chars(text, n) {
 }
 
 func last_n_chars(text, n) {
-    total := char_len(text)
+    total := count_chars(text)
     if total <= n {
         return text
     }

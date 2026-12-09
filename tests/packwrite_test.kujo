@@ -333,6 +333,12 @@ func test_pack_parse() {
     prose := "Sure! Here is the pack you asked for:\n{\"files\":[{\"path\":\"agent/x.md\",\"content\":\"hi\"}]}\nLet me know if you need changes."
     pp := pack_parse(prose)
     check(is_ok(pp), "JSON surrounded by prose parses")
+    unicode_content := "café 界 with \"quotes\", {braces}, and a backslash \\"
+    unicode_manifest := to_json({"files": [{"path": "agent/x.md", "content": unicode_content}]})
+    unicode_prose := pack_parse("Résumé 界:\n" + unicode_manifest + "\nFin.")
+    check(is_ok(unicode_prose) && unicode_prose["files"][0]["content"] == unicode_content, "Unicode prose wrapper keeps escaped JSON content")
+    unicode_fenced := pack_parse("```json\n" + unicode_manifest + "\n```  \n")
+    check(is_ok(unicode_fenced) && unicode_fenced["files"][0]["content"] == unicode_content, "closing fence preserves multibyte content")
 
     bad := pack_parse("not json at all")
     check(is_ok(bad) == false, "invalid JSON fails to parse")
