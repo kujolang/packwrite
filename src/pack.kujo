@@ -8,7 +8,7 @@
 # Manifest contract: { "files": [ { "path": "...", "content": "..." }, ... ] }
 
 from src.util import truthy, ensure_dir, parent_of, has_substr, str_find, lines_of, base_of, write_file_atomic, has_line_control
-from src.errors import err, msg_unparseable, msg_overwrite
+from src.errors import err, err_msg, msg_unparseable, msg_overwrite
 from src.repo_context import looks_secret
 from src.validate import validate_run, required_files, extract_phase_refs
 
@@ -434,7 +434,14 @@ export func pack_apply(files, cfg, cwd, dry_run) {
     } except write_error {
         result = err("Could not stage pack output at " + cfg["output_dir"])
     }
-    spawn_process(["rmdir", lock], {"timeout_ms": 5000, "max_output_bytes": 4096})
+    released := spawn_process(["rmdir", lock], {"timeout_ms": 5000, "max_output_bytes": 4096})
+    if truthy(released.success) == false {
+        cleanup_error := "Could not release the output lock at " + lock
+        if truthy(result["ok"]) {
+            return err("Pack was written, but " + cleanup_error + ". Validate the pack and inspect the lock before retrying.")
+        }
+        return err(err_msg(result) + ". " + cleanup_error)
+    }
     return result
 }
 

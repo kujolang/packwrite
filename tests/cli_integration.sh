@@ -72,6 +72,26 @@ rm -rf "$TMP/agent"
 quiet_error="$(KUJO="$KUJO" "$BIN" init DOES-NOT-EXIST.md --quiet 2>&1 || true)"
 if echo "$quiet_error" | grep -q '^error:'; then ok; else bad "--quiet hid an init failure"; fi
 
+# A completed publish with a lock cleanup error must report both outcomes.
+mkdir "$TMP/lock-cleanup" "$TMP/lock-bin"
+cp MEGA_PROMPT.md "$TMP/lock-cleanup/MEGA_PROMPT.md"
+cat >"$TMP/lock-bin/rmdir" <<'SH'
+#!/bin/sh
+exit 17
+SH
+chmod +x "$TMP/lock-bin/rmdir"
+set +e
+out="$(cd "$TMP/lock-cleanup" && PATH="$TMP/lock-bin:$PATH" KUJO="$KUJO" "$BIN" init --quiet 2>&1)"
+code=$?
+set -e
+if [ "$code" -eq 1 ] && [[ "$out" == *'Pack was written'*'.agent.packwrite.lock'* ]] &&
+   [ -d "$TMP/lock-cleanup/.agent.packwrite.lock" ] &&
+   (cd "$TMP/lock-cleanup" && KUJO="$KUJO" "$BIN" validate >/dev/null); then
+    ok
+else
+    bad "lock release failure did not report the published pack and retained lock: $out"
+fi
+
 # --- dry run writes nothing ---
 dry_out="$(KUJO="$KUJO" "$BIN" init MEGA_PROMPT.md --dry-run 2>&1)"
 if echo "$dry_out" | grep -q "\[1/8\]"; then ok; else bad "init did not print progress steps"; fi

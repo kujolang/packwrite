@@ -120,6 +120,10 @@ cleanup. Restore read/search permissions and retry. The command returns exit 1;
 when overwrite accounting fails, the owned stage is removed and the old pack is
 preserved.
 
+If PackWrite reports that it wrote the pack but could not release the output
+lock, validate the written pack and inspect the lock before retrying. The lock
+can still block later writes even though the pack is complete.
+
 ## Validation
 
 `packwrite validate` (and the validation step of `init`) reports **errors** (the pack is
