@@ -518,7 +518,13 @@ set -e
 if [ "$code" -ne 0 ]; then ok; else bad "install succeeded without a destination bin directory"; fi
 if [[ "$out" != *'linked '* ]] && [[ "$out" != *'remember to export'* ]]; then ok; else bad "failed install printed success guidance"; fi
 mkdir -p "$TMP/install prefix/bin"
-if make -s -C "$PROJECT_DIR" install PREFIX="$TMP/install prefix" >/dev/null && [ "$(readlink "$TMP/install prefix/bin/packwrite")" = "$BIN" ]; then ok; else bad "install did not create the expected launcher symlink"; fi
+installed="$TMP/install prefix/bin/packwrite"
+if make -s -C "$PROJECT_DIR" install PREFIX="$TMP/install prefix" >/dev/null &&
+   [[ -L "$installed" && "$installed" -ef "$BIN" ]]; then
+    ok
+else
+    bad "install did not create the expected launcher symlink"
+fi
 out="$(KUJO="$KUJO" "$TMP/install prefix/bin/packwrite" version)"
 if [ "$out" = "$(KUJO="$KUJO" "$BIN" version)" ]; then ok; else bad "installed launcher changed version output"; fi
 
