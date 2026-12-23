@@ -1,6 +1,6 @@
 # PackWrite
 
-[![Version](https://img.shields.io/badge/version-1.1.1-black)](https://github.com/kujolang/packwrite/releases/tag/v1.1.1)
+[![Version](https://img.shields.io/badge/version-1.2.0-black)](https://github.com/kujolang/packwrite/releases/tag/v1.2.0)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 [![built with Kujo](https://img.shields.io/badge/built%20with-Kujo-white.svg)](https://github.com/kujolang/kujo)
 
@@ -72,7 +72,7 @@ The current source launcher requires Kujo 1.4.0 or later. The example installs t
 
 ```bash
 # get the released source
-git clone --branch v1.1.1 --depth 1 https://github.com/kujolang/packwrite.git
+git clone --branch v1.2.0 --depth 1 https://github.com/kujolang/packwrite.git
 cd packwrite
 ./bin/packwrite --help
 

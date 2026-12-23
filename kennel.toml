@@ -1,6 +1,6 @@
 [package]
 name = "packwrite"
-version = "1.1.1"
+version = "1.2.0"
 description = "Compile project briefs into validated execution packs for coding agents"
 license = "MIT"
 authors = ["Kujolang <contact@kujolang.ai>"]
